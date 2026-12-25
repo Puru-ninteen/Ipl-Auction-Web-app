@@ -114,9 +114,10 @@ const AuctionTimer = memo(function AuctionTimer({
 }: AuctionTimerProps) {
   const barRef = useRef<HTMLDivElement | null>(null)
   const labelRef = useRef<HTMLSpanElement | null>(null)
+  const iconWrapRef = useRef<HTMLSpanElement | null>(null)
   const lastLabelRef = useRef<string>('')
+  const lastToneRef = useRef<'reveal' | 'urgent' | 'normal' | null>(null)
   const lastTickSecRef = useRef<number | null>(null)
-  const [tone, setTone] = useState<'reveal' | 'urgent' | 'normal'>('normal')
 
   useEffect(() => {
     const activeDuration = isAccelerated
@@ -124,6 +125,40 @@ const AuctionTimer = memo(function AuctionTimer({
       : TIMER_DURATION_MS
 
     let rafId = 0
+
+    const applyToneClasses = (tone: 'reveal' | 'urgent' | 'normal') => {
+      if (lastToneRef.current === tone) {
+        return
+      }
+      lastToneRef.current = tone
+      if (barRef.current) {
+        barRef.current.className = `h-full transition-colors duration-300 ${
+          tone === 'reveal'
+            ? 'bg-violet-400'
+            : tone === 'urgent'
+              ? 'bg-rose-500'
+              : 'bg-amber-400'
+        }`
+      }
+      if (iconWrapRef.current) {
+        iconWrapRef.current.className = `inline-flex items-center ${
+          tone === 'reveal'
+            ? 'text-violet-400'
+            : tone === 'urgent'
+              ? 'text-rose-400'
+              : 'text-amber-400'
+        }`
+      }
+      if (labelRef.current) {
+        labelRef.current.className = `font-mono text-xs sm:text-sm font-bold transition-colors duration-300 ${
+          tone === 'reveal'
+            ? 'text-violet-300'
+            : tone === 'urgent'
+              ? 'text-rose-400'
+              : 'text-white'
+        }`
+      }
+    }
 
     const updateFrame = () => {
       const now = getServerNow()
@@ -171,17 +206,19 @@ const AuctionTimer = memo(function AuctionTimer({
 
       const nextTone: 'reveal' | 'urgent' | 'normal' = revealing
         ? 'reveal'
-        : isAccelerated || (status === 'live' && remaining < 1500)
+        : isAccelerated || (status === 'live' && remaining <= 3000)
           ? 'urgent'
           : 'normal'
 
-      setTone((prev) => (prev === nextTone ? prev : nextTone))
+      applyToneClasses(nextTone)
 
       if (status === 'live') {
         rafId = window.requestAnimationFrame(updateFrame)
       }
     }
 
+    lastLabelRef.current = ''
+    lastToneRef.current = null
     updateFrame()
 
     return () => {
@@ -192,37 +229,16 @@ const AuctionTimer = memo(function AuctionTimer({
   }, [status, isAccelerated, playerRevealAt, timerEndsAt, getServerNow])
 
   return (
-    <div className="space-y-2 mb-4">
+    <div className="space-y-1.5 mb-4">
       <div className="flex items-center justify-end gap-1.5">
-        <Timer
-          className={`w-3.5 h-3.5 ${
-            tone === 'reveal'
-              ? 'text-violet-400'
-              : tone === 'urgent'
-                ? 'text-rose-400'
-                : 'text-amber-400'
-          }`}
-        />
-        <span
-          ref={labelRef}
-          className="font-mono text-xs sm:text-sm font-bold text-white"
-        >
-          {status === 'paused' ? 'PAUSED' : '0.0s'}
+        <span ref={iconWrapRef} className="inline-flex items-center text-amber-400">
+          <Timer className="w-3.5 h-3.5" />
         </span>
+        <span ref={labelRef} className="font-mono text-xs sm:text-sm font-bold text-white" />
       </div>
 
       <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
-        <div
-          ref={barRef}
-          className={`h-full ${
-            tone === 'reveal'
-              ? 'bg-violet-400'
-              : tone === 'urgent'
-                ? 'bg-rose-500'
-                : 'bg-amber-400'
-          }`}
-          style={{ width: '100%' }}
-        />
+        <div ref={barRef} className="h-full bg-amber-400 transition-colors duration-300" />
       </div>
     </div>
   )
