@@ -1,7 +1,7 @@
 import type { Player, RoomState, Team } from '../types/auction'
 
 export const STARTING_PURSE = 12000
-export const MIN_SQUAD_SIZE = 18
+export const MIN_SQUAD_SIZE = 19
 export const MAX_SQUAD_SIZE = 25
 export const MAX_OVERSEAS_PLAYERS = 8
 export const MAX_INDIAN_BID = 2500

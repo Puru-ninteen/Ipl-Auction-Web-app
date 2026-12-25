@@ -135,6 +135,51 @@ function AuctionAppContent() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [setsWishlistOpen, setSetsWishlistOpen] = useState(false)
   const [inspectedTeamId, setInspectedTeamId] = useState<string | null>(null)
+  const [confirmExitOpen, setConfirmExitOpen] = useState(false)
+
+  const handleConfirmExit = () => {
+    setConfirmExitOpen(false)
+    setDrawerOpen(false)
+    setSetsWishlistOpen(false)
+    setInspectedTeamId(null)
+    leaveRoom()
+  }
+
+  const exitConfirmModal = confirmExitOpen ? (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4"
+      onClick={() => setConfirmExitOpen(false)}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-sm rounded-xl border border-slate-800 bg-slate-900 p-5 space-y-4"
+      >
+        <div className="space-y-1.5">
+          <h3 className="text-base font-extrabold text-white">Leave Auction?</h3>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            You can rejoin anytime using the same room link.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => setConfirmExitOpen(false)}
+            className="min-h-[42px] rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 px-3 py-2 text-xs font-bold text-slate-200 transition cursor-pointer touch-manipulation"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleConfirmExit}
+            className="min-h-[42px] rounded-lg bg-rose-500 hover:bg-rose-400 px-3 py-2 text-xs font-extrabold text-white transition cursor-pointer touch-manipulation"
+          >
+            Confirm Exit
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null
 
   const orderedPlayers = useMemo(() => {
     if (!roomDoc) {
@@ -152,21 +197,24 @@ function AuctionAppContent() {
 
   if (!roomDoc || roomDoc.room?.status === 'lobby') {
     return (
-      <Lobby
-        roomDoc={roomDoc}
-        currentTeamId={currentTeam?.id ?? null}
-        isHost={isHost}
-        error={error}
-        messages={messages}
-        onSendMessage={(text) => void sendChatMessage(text)}
-        onFetchTakenFranchises={fetchRoomTakenFranchises}
-        onCreateRoom={(owner, teamId, bots) => void createRoom(owner, teamId, bots)}
-        onJoinRoom={(code, owner, teamId) => void joinRoom(code, owner, teamId)}
-        onAddAiTeam={() => void addAiTeam()}
-        onRemoveTeam={(id) => void removeTeam(id)}
-        onStartAuction={() => void startAuction()}
-        onLeaveRoom={leaveRoom}
-      />
+      <>
+        <Lobby
+          roomDoc={roomDoc}
+          currentTeamId={currentTeam?.id ?? null}
+          isHost={isHost}
+          error={error}
+          messages={messages}
+          onSendMessage={(text) => void sendChatMessage(text)}
+          onFetchTakenFranchises={fetchRoomTakenFranchises}
+          onCreateRoom={(owner, teamId, bots) => void createRoom(owner, teamId, bots)}
+          onJoinRoom={(code, owner, teamId) => void joinRoom(code, owner, teamId)}
+          onAddAiTeam={() => void addAiTeam()}
+          onRemoveTeam={(id) => void removeTeam(id)}
+          onStartAuction={() => void startAuction()}
+          onLeaveRoom={() => setConfirmExitOpen(true)}
+        />
+        {exitConfirmModal}
+      </>
     )
   }
 
@@ -185,7 +233,7 @@ function AuctionAppContent() {
         currentTeamId={currentTeam?.id ?? null}
         isHost={isHost}
         onTogglePause={() => void togglePause()}
-        onLeaveRoom={leaveRoom}
+        onLeaveRoom={() => setConfirmExitOpen(true)}
         onSelectTeam={(teamId) => setInspectedTeamId(teamId)}
       />
 
@@ -310,6 +358,8 @@ function AuctionAppContent() {
           onProceedToEval={() => void proceedToEvaluation()}
         />
       )}
+
+      {exitConfirmModal}
     </div>
   )
 }

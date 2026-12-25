@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   get,
   limitToLast,
+  onDisconnect,
   onValue,
   query,
   ref,
+  remove,
   runTransaction,
   set,
   update,
@@ -48,22 +50,110 @@ import {
   parseGeminiEvaluationJson,
 } from '../utils/geminiEvaluator'
 
+export interface PresenceEntry {
+  teamId: string
+  playerId: string
+  online: boolean
+  joinedAt: number
+}
+
 export interface RoomDocument {
   room: RoomState
   teams: Record<string, Team>
   players: Record<string, Player>
   playerOrder: string[]
   reactions?: Record<string, ReactionEvent>
+  presence?: Record<string, PresenceEntry>
   evaluationResult?: RoomEvaluationState
+}
+
+export interface SavedRoomSeat {
+  roomCode: string
+  teamId: string
+  ownerName: string
+  iplTeamId: IPLTeamId | 'SPECTATOR'
+  playerId: string
+  exited: boolean
+  joinedAt: number
 }
 
 const STORAGE_PREFIX = 'mega_auction_room_'
 const CHAT_STORAGE_PREFIX = 'mega_auction_chat_'
+const SEAT_STORAGE_PREFIX = 'mega_auction_seat_'
+const PLAYER_ID_KEY = 'mega_auction_player_id'
 const CHANNEL_NAME = 'mega_auction_sync'
 const SESSION_ROOM_KEY = 'mega_auction_active_room'
 const SESSION_TEAM_KEY = 'mega_auction_active_team'
 const REACTION_TTL_MS = 2500
 const MAX_CHAT_MESSAGES = 40
+
+function getOrCreatePlayerId(): string {
+  try {
+    const existing = localStorage.getItem(PLAYER_ID_KEY)
+    if (existing) {
+      return existing
+    }
+    const created = `plr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+    localStorage.setItem(PLAYER_ID_KEY, created)
+    return created
+  } catch {
+    return `plr-${Date.now().toString(36)}`
+  }
+}
+
+export function getSavedRoomSeat(roomCode: string): SavedRoomSeat | null {
+  const code = roomCode.trim().toUpperCase()
+  if (!code) {
+    return null
+  }
+  try {
+    const raw = localStorage.getItem(`${SEAT_STORAGE_PREFIX}${code}`)
+    if (!raw) {
+      return null
+    }
+    const parsed = JSON.parse(raw) as SavedRoomSeat
+    if (!parsed || !parsed.teamId || !parsed.roomCode) {
+      return null
+    }
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function saveRoomSeat(seat: SavedRoomSeat): void {
+  try {
+    localStorage.setItem(
+      `${SEAT_STORAGE_PREFIX}${seat.roomCode.toUpperCase()}`,
+      JSON.stringify(seat),
+    )
+  } catch {
+    return
+  }
+}
+
+function getInitialRestoredSession(): { roomCode: string | null; teamId: string | null } {
+  const sRoom = sessionStorage.getItem(SESSION_ROOM_KEY)
+  const sTeam = sessionStorage.getItem(SESSION_TEAM_KEY)
+  if (sRoom && sTeam) {
+    return { roomCode: sRoom, teamId: sTeam }
+  }
+  if (typeof window !== 'undefined') {
+    const urlCode = new URLSearchParams(window.location.search)
+      .get('room')
+      ?.trim()
+      .toUpperCase()
+    if (urlCode) {
+      const seat = getSavedRoomSeat(urlCode)
+      if (seat && !seat.exited) {
+        sessionStorage.setItem(SESSION_ROOM_KEY, seat.roomCode)
+        sessionStorage.setItem(SESSION_TEAM_KEY, seat.teamId)
+        return { roomCode: seat.roomCode, teamId: seat.teamId }
+      }
+    }
+  }
+  return { roomCode: null, teamId: null }
+}
 
 function getSecureRandomFloat(): number {
   if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
@@ -212,6 +302,7 @@ function normalizeRoomDoc(raw: RoomDocument): RoomDocument {
     players,
     playerOrder: normalizeArray<string>(raw.playerOrder),
     reactions: raw.reactions ?? {},
+    presence: raw.presence ?? {},
     evaluationResult,
   }
 }
@@ -453,14 +544,11 @@ function pickNextUnusedIPLTeam(existingTeams: Record<string, Team>) {
 }
 
 export function useAuctionRoom() {
-  const [roomCode, setRoomCode] = useState<string | null>(() =>
-    sessionStorage.getItem(SESSION_ROOM_KEY),
-  )
-  const [currentTeamId, setCurrentTeamId] = useState<string | null>(() =>
-    sessionStorage.getItem(SESSION_TEAM_KEY),
-  )
+  const [initialSession] = useState(() => getInitialRestoredSession())
+  const [roomCode, setRoomCode] = useState<string | null>(initialSession.roomCode)
+  const [currentTeamId, setCurrentTeamId] = useState<string | null>(initialSession.teamId)
   const [roomDoc, setRoomDoc] = useState<RoomDocument | null>(() => {
-    const savedCode = sessionStorage.getItem(SESSION_ROOM_KEY)
+    const savedCode = initialSession.roomCode
     if (!savedCode || isFirebaseConfigured) {
       return null
     }
@@ -469,7 +557,7 @@ export function useAuctionRoom() {
   const [error, setError] = useState<string | null>(null)
   const [isBidding, setIsBidding] = useState(false)
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    const savedCode = sessionStorage.getItem(SESSION_ROOM_KEY)
+    const savedCode = initialSession.roomCode
     if (!savedCode || isFirebaseConfigured) {
       return []
     }
@@ -483,6 +571,7 @@ export function useAuctionRoom() {
   const resolvingPlayerRef = useRef<string | null>(null)
   const evalTriggeredRef = useRef<boolean>(false)
   const biddingRef = useRef<boolean>(false)
+  const localPlayerIdRef = useRef<string>(getOrCreatePlayerId())
 
   useEffect(() => {
     roomDocRef.current = roomDoc
@@ -667,6 +756,121 @@ export function useAuctionRoom() {
     }
   }, [roomCode])
 
+  useEffect(() => {
+    if (
+      !isFirebaseConfigured ||
+      !db ||
+      !roomCode ||
+      !currentTeamId ||
+      currentTeamId === 'spectator'
+    ) {
+      return
+    }
+    const connectedRef = ref(db, '.info/connected')
+    const presenceRef = ref(db, `rooms/${roomCode}/presence/${currentTeamId}`)
+    const savedSeat = getSavedRoomSeat(roomCode)
+    const joinedAt = savedSeat?.joinedAt ?? getServerNow()
+
+    const unsub = onValue(connectedRef, (snap) => {
+      if (snap.val() !== true) {
+        return
+      }
+      void onDisconnect(presenceRef)
+        .remove()
+        .then(() =>
+          set(presenceRef, {
+            teamId: currentTeamId,
+            playerId: localPlayerIdRef.current,
+            online: true,
+            joinedAt,
+          }),
+        )
+        .catch(() => {})
+    })
+
+    return () => {
+      unsub()
+      void onDisconnect(presenceRef).cancel().catch(() => {})
+    }
+  }, [roomCode, currentTeamId, getServerNow])
+
+  useEffect(() => {
+    if (
+      !isFirebaseConfigured ||
+      !db ||
+      !roomDoc ||
+      !roomCode ||
+      !currentTeamId ||
+      currentTeamId === 'spectator'
+    ) {
+      return
+    }
+
+    const activeHostId = roomDoc.room.hostId
+    const presenceMap = roomDoc.presence ?? {}
+    if (presenceMap[activeHostId]?.online) {
+      return
+    }
+
+    const onlineHumans = Object.values(presenceMap)
+      .filter(
+        (p): p is PresenceEntry =>
+          Boolean(
+            p &&
+              p.online &&
+              p.teamId &&
+              !p.teamId.startsWith('bot-') &&
+              roomDoc.teams[p.teamId],
+          ),
+      )
+      .sort((a, b) => (a.joinedAt ?? 0) - (b.joinedAt ?? 0) || a.teamId.localeCompare(b.teamId))
+
+    if (onlineHumans.length === 0) {
+      return
+    }
+    const nextHostId = onlineHumans[0].teamId
+    if (nextHostId !== currentTeamId || nextHostId === activeHostId) {
+      return
+    }
+
+    const timer = window.setTimeout(() => {
+      const latest = roomDocRef.current
+      if (!latest || !db) {
+        return
+      }
+      const latestPresence = latest.presence ?? {}
+      if (latestPresence[latest.room.hostId]?.online) {
+        return
+      }
+      void runTransaction(
+        ref(db, `rooms/${latest.room.roomCode}/room/hostId`),
+        (currHost) => {
+          const latestOnline = Object.values(
+            roomDocRef.current?.presence ?? {},
+          ).filter(
+            (p) =>
+              p?.online &&
+              p.teamId &&
+              !p.teamId.startsWith('bot-') &&
+              Boolean(roomDocRef.current?.teams[p.teamId]),
+          )
+          if (latestOnline.length === 0) {
+            return currHost
+          }
+          if (currHost && roomDocRef.current?.presence?.[currHost as string]?.online) {
+            return currHost
+          }
+          latestOnline.sort(
+            (a, b) => (a.joinedAt ?? 0) - (b.joinedAt ?? 0) || a.teamId.localeCompare(b.teamId),
+          )
+          return latestOnline[0].teamId
+        },
+      ).catch(() => {})
+    }, 1200)
+
+    return () => window.clearTimeout(timer)
+  }, [roomDoc, roomCode, currentTeamId])
+
   const fetchRoomTakenFranchises = useCallback(
     async (codeInput: string): Promise<string[]> => {
       const code = codeInput.trim().toUpperCase()
@@ -767,8 +971,18 @@ export function useAuctionRoom() {
       }
 
       try {
+        const joinedAt = getServerNow()
         sessionStorage.setItem(SESSION_ROOM_KEY, code)
         sessionStorage.setItem(SESSION_TEAM_KEY, hostTeamId)
+        saveRoomSeat({
+          roomCode: code,
+          teamId: hostTeamId,
+          ownerName: ownerName.trim(),
+          iplTeamId: selectedMeta.id,
+          playerId: localPlayerIdRef.current,
+          exited: false,
+          joinedAt,
+        })
         setRoomCode(code)
         setCurrentTeamId(hostTeamId)
         await persistRoomDoc(newDoc)
@@ -776,7 +990,7 @@ export function useAuctionRoom() {
         setError(err instanceof Error ? err.message : 'Failed to create room')
       }
     },
-    [persistRoomDoc],
+    [getServerNow, persistRoomDoc],
   )
 
   const joinRoom = useCallback(
@@ -812,9 +1026,24 @@ export function useAuctionRoom() {
         return
       }
 
+      const savedSeat = getSavedRoomSeat(code)
+      const joinedAt = savedSeat?.joinedAt ?? getServerNow()
+
       if (iplTeamId === 'SPECTATOR') {
         sessionStorage.setItem(SESSION_ROOM_KEY, code)
         sessionStorage.setItem(SESSION_TEAM_KEY, 'spectator')
+        saveRoomSeat({
+          roomCode: code,
+          teamId: 'spectator',
+          ownerName: ownerName.trim() || 'Spectator',
+          iplTeamId: 'SPECTATOR',
+          playerId: localPlayerIdRef.current,
+          exited: false,
+          joinedAt,
+        })
+        if (!isFirebaseConfigured) {
+          setMessages(readLocalChat(code))
+        }
         setRoomCode(code)
         setCurrentTeamId('spectator')
         setRoomDoc(existing)
@@ -834,10 +1063,15 @@ export function useAuctionRoom() {
           t.teamName.toLowerCase() === selectedMeta.name.toLowerCase(),
       )
 
-      if (
+      const matchesSavedSeat = Boolean(
+        franchiseHolder && savedSeat && franchiseHolder.id === savedSeat.teamId,
+      )
+      const matchesOwnerName = Boolean(
         franchiseHolder &&
-        franchiseHolder.ownerName.toLowerCase() !== ownerName.trim().toLowerCase()
-      ) {
+          franchiseHolder.ownerName.toLowerCase() === ownerName.trim().toLowerCase(),
+      )
+
+      if (franchiseHolder && !matchesSavedSeat && !matchesOwnerName) {
         setError(`${selectedMeta.name} (${selectedMeta.shortName}) is already taken in this room`)
         return
       }
@@ -860,6 +1094,18 @@ export function useAuctionRoom() {
 
       sessionStorage.setItem(SESSION_ROOM_KEY, code)
       sessionStorage.setItem(SESSION_TEAM_KEY, teamId)
+      saveRoomSeat({
+        roomCode: code,
+        teamId,
+        ownerName: franchiseHolder ? franchiseHolder.ownerName : ownerName.trim(),
+        iplTeamId: selectedMeta.id,
+        playerId: localPlayerIdRef.current,
+        exited: false,
+        joinedAt,
+      })
+      if (!isFirebaseConfigured) {
+        setMessages(readLocalChat(code))
+      }
       setRoomCode(code)
       setCurrentTeamId(teamId)
 
@@ -874,10 +1120,54 @@ export function useAuctionRoom() {
         roomDocRef.current = updatedDoc
       }
     },
-    [patchRoomPath],
+    [getServerNow, patchRoomPath],
   )
 
   const leaveRoom = useCallback(() => {
+    const activeCode = roomCode ?? roomDocRef.current?.room.roomCode ?? null
+    const activeTeamId = currentTeamId
+    const latestDoc = roomDocRef.current
+
+    if (activeCode) {
+      const seat = getSavedRoomSeat(activeCode)
+      if (seat) {
+        saveRoomSeat({ ...seat, exited: true })
+      }
+    }
+
+    if (
+      isFirebaseConfigured &&
+      db &&
+      activeCode &&
+      activeTeamId &&
+      activeTeamId !== 'spectator'
+    ) {
+      const presenceRef = ref(db, `rooms/${activeCode}/presence/${activeTeamId}`)
+      void remove(presenceRef).catch(() => {})
+
+      if (latestDoc && latestDoc.room.hostId === activeTeamId) {
+        const nextOnlineHuman = Object.values(latestDoc.presence ?? {})
+          .filter(
+            (p) =>
+              p &&
+              p.online &&
+              p.teamId !== activeTeamId &&
+              !p.teamId.startsWith('bot-') &&
+              Boolean(latestDoc.teams[p.teamId]),
+          )
+          .sort((a, b) => (a.joinedAt ?? 0) - (b.joinedAt ?? 0) || a.teamId.localeCompare(b.teamId))[0]
+        const fallbackHuman = Object.values(latestDoc.teams).find(
+          (t) => t.id !== activeTeamId && !t.id.startsWith('bot-'),
+        )
+        const nextHostId = nextOnlineHuman?.teamId ?? fallbackHuman?.id
+        if (nextHostId) {
+          void update(ref(db, `rooms/${activeCode}/room`), {
+            hostId: nextHostId,
+          }).catch(() => {})
+        }
+      }
+    }
+
     sessionStorage.removeItem(SESSION_ROOM_KEY)
     sessionStorage.removeItem(SESSION_TEAM_KEY)
     evalTriggeredRef.current = false
@@ -888,7 +1178,7 @@ export function useAuctionRoom() {
     setRoomDoc(null)
     setMessages([])
     setError(null)
-  }, [])
+  }, [roomCode, currentTeamId])
 
   const addAiTeam = useCallback(async () => {
     const docData = roomDocRef.current

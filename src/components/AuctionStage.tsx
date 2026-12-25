@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Bookmark,
@@ -44,6 +44,13 @@ import {
   getOverseasCount,
 } from '../utils/auctionRules'
 import { formatCountdown, formatPrice } from '../utils/formatters'
+import {
+  playBidPlaced,
+  playCountdownTick,
+  playNewPlayer,
+  playSoldGavel,
+  playUnsold,
+} from '../utils/soundEffects'
 import { AuctionTicker } from './AuctionTicker'
 import { InviteBar } from './InviteBar'
 import { RoomChat } from './RoomChat'
@@ -105,69 +112,116 @@ const AuctionTimer = memo(function AuctionTimer({
   timerEndsAt,
   getServerNow,
 }: AuctionTimerProps) {
-  const [tickNow, setTickNow] = useState<number>(() => getServerNow())
+  const barRef = useRef<HTMLDivElement | null>(null)
+  const labelRef = useRef<HTMLSpanElement | null>(null)
+  const lastLabelRef = useRef<string>('')
+  const lastTickSecRef = useRef<number | null>(null)
+  const [tone, setTone] = useState<'reveal' | 'urgent' | 'normal'>('normal')
 
   useEffect(() => {
-    if (status !== 'live') {
-      return
+    const activeDuration = isAccelerated
+      ? ACCELERATED_TIMER_DURATION_MS
+      : TIMER_DURATION_MS
+
+    let rafId = 0
+
+    const updateFrame = () => {
+      const now = getServerNow()
+      const revealing =
+        status === 'live' && playerRevealAt !== null && now < playerRevealAt
+
+      const remaining =
+        status === 'live' && timerEndsAt
+          ? revealing
+            ? Math.max(0, playerRevealAt - now)
+            : Math.max(0, timerEndsAt - now)
+          : status === 'paused'
+            ? activeDuration
+            : 0
+
+      if (status === 'live' && !revealing && remaining > 0 && remaining <= 3000) {
+        const secs = Math.ceil(remaining / 1000)
+        if (secs >= 1 && secs <= 3 && secs !== lastTickSecRef.current) {
+          lastTickSecRef.current = secs
+          playCountdownTick(secs)
+        }
+      } else {
+        lastTickSecRef.current = null
+      }
+
+      const pct = revealing
+        ? Math.min(100, Math.max(0, (remaining / REVEAL_GATE_MS) * 100))
+        : Math.min(100, Math.max(0, (remaining / activeDuration) * 100))
+
+      if (barRef.current) {
+        barRef.current.style.width = `${pct.toFixed(2)}%`
+      }
+
+      const nextLabel =
+        status === 'paused'
+          ? 'PAUSED'
+          : revealing
+            ? `REVEAL ${formatCountdown(remaining)}`
+            : formatCountdown(remaining)
+
+      if (labelRef.current && nextLabel !== lastLabelRef.current) {
+        lastLabelRef.current = nextLabel
+        labelRef.current.textContent = nextLabel
+      }
+
+      const nextTone: 'reveal' | 'urgent' | 'normal' = revealing
+        ? 'reveal'
+        : isAccelerated || (status === 'live' && remaining < 1500)
+          ? 'urgent'
+          : 'normal'
+
+      setTone((prev) => (prev === nextTone ? prev : nextTone))
+
+      if (status === 'live') {
+        rafId = window.requestAnimationFrame(updateFrame)
+      }
     }
-    const id = window.setInterval(() => {
-      setTickNow(getServerNow())
-    }, 80)
-    return () => window.clearInterval(id)
-  }, [status, getServerNow])
 
-  const activeDuration = isAccelerated
-    ? ACCELERATED_TIMER_DURATION_MS
-    : TIMER_DURATION_MS
+    updateFrame()
 
-  const isRevealing =
-    status === 'live' && playerRevealAt !== null && tickNow < playerRevealAt
-
-  const timerRemaining =
-    status === 'live' && timerEndsAt
-      ? isRevealing
-        ? Math.max(0, playerRevealAt - tickNow)
-        : Math.max(0, timerEndsAt - tickNow)
-      : status === 'paused'
-        ? activeDuration
-        : 0
-
-  const timerPct = isRevealing
-    ? Math.min(100, Math.max(0, (timerRemaining / REVEAL_GATE_MS) * 100))
-    : Math.min(100, Math.max(0, (timerRemaining / activeDuration) * 100))
+    return () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId)
+      }
+    }
+  }, [status, isAccelerated, playerRevealAt, timerEndsAt, getServerNow])
 
   return (
     <div className="space-y-2 mb-4">
       <div className="flex items-center justify-end gap-1.5">
         <Timer
           className={`w-3.5 h-3.5 ${
-            isRevealing
+            tone === 'reveal'
               ? 'text-violet-400'
-              : timerRemaining < 1500 && status === 'live'
+              : tone === 'urgent'
                 ? 'text-rose-400'
                 : 'text-amber-400'
           }`}
         />
-        <span className="font-mono text-xs sm:text-sm font-bold text-white">
-          {status === 'paused'
-            ? 'PAUSED'
-            : isRevealing
-              ? `REVEAL ${formatCountdown(timerRemaining)}`
-              : formatCountdown(timerRemaining)}
+        <span
+          ref={labelRef}
+          className="font-mono text-xs sm:text-sm font-bold text-white"
+        >
+          {status === 'paused' ? 'PAUSED' : '0.0s'}
         </span>
       </div>
 
       <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
         <div
-          className={`h-full transition-all duration-75 ${
-            isRevealing
+          ref={barRef}
+          className={`h-full ${
+            tone === 'reveal'
               ? 'bg-violet-400'
-              : isAccelerated || timerPct < 35
+              : tone === 'urgent'
                 ? 'bg-rose-500'
                 : 'bg-amber-400'
           }`}
-          style={{ width: `${timerPct}%` }}
+          style={{ width: '100%' }}
         />
       </div>
     </div>
@@ -231,7 +285,73 @@ export function AuctionStage({
   const safeTeamsById = teamsById ?? EMPTY_TEAMS_MAP
   const safeReactions = activeReactions ?? []
   const safeSoldLog = room.soldLog ?? []
+  const soldLogLength = safeSoldLog.length
+  const latestSoldEntry = safeSoldLog[0] ?? null
   const wishlistCount = currentTeam?.wishlistIds?.length ?? 0
+
+  const prevPlayerIdRef = useRef<string | null>(null)
+  const prevBidRef = useRef<{
+    playerId: string | null
+    bid: number
+    bidderId: string | null
+  }>({
+    playerId: room.currentPlayerId,
+    bid: room.currentBid,
+    bidderId: room.highestBidderId,
+  })
+  const prevSoldCountRef = useRef<number>(soldLogLength)
+
+  useEffect(() => {
+    const nextId = room.currentPlayerId
+    if (!nextId) {
+      prevPlayerIdRef.current = null
+      return
+    }
+    const isInitialMount = prevPlayerIdRef.current === null
+    if (isInitialMount) {
+      prevPlayerIdRef.current = nextId
+      if (room.playerRevealAt !== null && getServerNow() < room.playerRevealAt) {
+        playNewPlayer()
+      }
+      return
+    }
+    if (prevPlayerIdRef.current !== nextId) {
+      prevPlayerIdRef.current = nextId
+      playNewPlayer()
+    }
+  }, [room.currentPlayerId, room.playerRevealAt, getServerNow])
+
+  useEffect(() => {
+    const prev = prevBidRef.current
+    if (
+      prev.playerId === room.currentPlayerId &&
+      room.highestBidderId !== null &&
+      (prev.bid !== room.currentBid || prev.bidderId !== room.highestBidderId)
+    ) {
+      const outbidSelf = Boolean(
+        currentTeam?.id &&
+          prev.bidderId === currentTeam.id &&
+          room.highestBidderId !== currentTeam.id,
+      )
+      playBidPlaced(outbidSelf)
+    }
+    prevBidRef.current = {
+      playerId: room.currentPlayerId,
+      bid: room.currentBid,
+      bidderId: room.highestBidderId,
+    }
+  }, [room.currentPlayerId, room.currentBid, room.highestBidderId, currentTeam?.id])
+
+  useEffect(() => {
+    if (soldLogLength > prevSoldCountRef.current && latestSoldEntry) {
+      if (latestSoldEntry.status === 'sold') {
+        playSoldGavel()
+      } else if (latestSoldEntry.status === 'unsold') {
+        playUnsold()
+      }
+    }
+    prevSoldCountRef.current = soldLogLength
+  }, [soldLogLength, latestSoldEntry])
 
   const currentPlayer = useMemo(
     () =>
@@ -501,7 +621,7 @@ export function AuctionStage({
             </div>
 
             <AuctionTimer
-              key={`${room.status}-${room.isAccelerated}-${room.playerRevealAt ?? 0}-${room.timerEndsAt ?? 0}`}
+              key={room.currentPlayerId ?? 'none'}
               status={room.status}
               isAccelerated={room.isAccelerated}
               playerRevealAt={room.playerRevealAt}

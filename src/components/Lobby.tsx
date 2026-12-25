@@ -13,8 +13,9 @@ import {
 import { isFirebaseConfigured } from '../config/firebase'
 import { IPL_TEAMS, getIPLTeamMeta, type IPLTeamId } from '../data/iplTeams'
 import { INITIAL_PLAYERS } from '../data/players'
-import type { RoomDocument } from '../hooks/useAuctionRoom'
+import { getSavedRoomSeat, type RoomDocument } from '../hooks/useAuctionRoom'
 import type { ChatMessage } from '../types/auction'
+import { MAX_SQUAD_SIZE, MIN_SQUAD_SIZE } from '../utils/auctionRules'
 import { formatPrice } from '../utils/formatters'
 import { InviteBar } from './InviteBar'
 import { RoomChat } from './RoomChat'
@@ -63,29 +64,47 @@ export function Lobby({
   onStartAuction,
   onLeaveRoom,
 }: LobbyProps) {
-  const [mode, setMode] = useState<'create' | 'join'>(() =>
-    getRoomCodeFromUrl() ? 'join' : 'create',
+  const [initialUrlCode] = useState(() => getRoomCodeFromUrl())
+  const [initialSeat] = useState(() =>
+    initialUrlCode ? getSavedRoomSeat(initialUrlCode) : null,
   )
-  const [ownerName, setOwnerName] = useState('')
-  const [selectedTeamId, setSelectedTeamId] = useState<IPLTeamId | 'SPECTATOR'>('CSK')
-  const [roomCodeInput, setRoomCodeInput] = useState(() => getRoomCodeFromUrl())
+  const [mode, setMode] = useState<'create' | 'join'>(() =>
+    initialUrlCode ? 'join' : 'create',
+  )
+  const [ownerName, setOwnerName] = useState(() => initialSeat?.ownerName ?? '')
+  const [selectedTeamId, setSelectedTeamId] = useState<IPLTeamId | 'SPECTATOR'>(
+    () => initialSeat?.iplTeamId ?? 'CSK',
+  )
+  const [roomCodeInput, setRoomCodeInput] = useState(() => initialUrlCode)
   const [takenTeamIds, setTakenTeamIds] = useState<string[]>([])
   const [botCount, setBotCount] = useState(3)
+
+  const cleanJoinCode = roomCodeInput.trim().toUpperCase()
+  const activeSavedSeat =
+    mode === 'join' && cleanJoinCode.length >= 4
+      ? getSavedRoomSeat(cleanJoinCode)
+      : null
 
   useEffect(() => {
     if (mode !== 'join') {
       return
     }
-    const clean = roomCodeInput.trim().toUpperCase()
-    if (clean.length < 4) {
+    if (cleanJoinCode.length < 4) {
       return
     }
     let cancelled = false
-    void onFetchTakenFranchises(clean).then((ids) => {
+    void onFetchTakenFranchises(cleanJoinCode).then((ids) => {
       if (!cancelled) {
         setTakenTeamIds(ids)
-        if (selectedTeamId !== 'SPECTATOR' && ids.includes(selectedTeamId)) {
-          const firstOpen = IPL_TEAMS.find((t) => !ids.includes(t.id))
+        const ownSeat = getSavedRoomSeat(cleanJoinCode)
+        if (
+          selectedTeamId !== 'SPECTATOR' &&
+          ids.includes(selectedTeamId) &&
+          ownSeat?.iplTeamId !== selectedTeamId
+        ) {
+          const firstOpen = IPL_TEAMS.find(
+            (t) => !ids.includes(t.id) || ownSeat?.iplTeamId === t.id,
+          )
           setSelectedTeamId(firstOpen ? firstOpen.id : 'SPECTATOR')
         }
       }
@@ -93,10 +112,12 @@ export function Lobby({
     return () => {
       cancelled = true
     }
-  }, [mode, roomCodeInput, onFetchTakenFranchises, selectedTeamId])
+  }, [mode, cleanJoinCode, onFetchTakenFranchises, selectedTeamId])
 
   const activeTakenSet = new Set(
-    mode === 'join' && roomCodeInput.trim().length >= 4 ? takenTeamIds : [],
+    mode === 'join' && cleanJoinCode.length >= 4
+      ? takenTeamIds.filter((id) => id !== activeSavedSeat?.iplTeamId)
+      : [],
   )
 
   const trimmedOwner = ownerName.trim()
@@ -148,7 +169,9 @@ export function Lobby({
               </div>
               <div className="flex items-center justify-between rounded-lg bg-slate-950 border border-slate-800 px-3 py-2">
                 <span className="text-slate-400">Squad Rules</span>
-                <span className="font-semibold text-slate-100">18–25 Players · Max 8 OS</span>
+                <span className="font-semibold text-slate-100">
+                  {MIN_SQUAD_SIZE}–{MAX_SQUAD_SIZE} Players · Max 8 OS
+                </span>
               </div>
               <div className="flex items-center justify-between rounded-lg bg-slate-950 border border-slate-800 px-3 py-2">
                 <span className="text-slate-400">Max Bid Caps</span>
@@ -194,6 +217,47 @@ export function Lobby({
                 Join Room
               </button>
             </div>
+
+            {mode === 'join' && activeSavedSeat && (
+              <div className="mb-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <TeamLogo
+                    iplTeamId={
+                      activeSavedSeat.iplTeamId === 'SPECTATOR'
+                        ? undefined
+                        : activeSavedSeat.iplTeamId
+                    }
+                    shortName={
+                      activeSavedSeat.iplTeamId === 'SPECTATOR'
+                        ? 'SPEC'
+                        : activeSavedSeat.iplTeamId
+                    }
+                    size="sm"
+                  />
+                  <div className="min-w-0 text-xs">
+                    <p className="font-bold text-emerald-200 truncate">
+                      Saved Seat: {activeSavedSeat.iplTeamId} ({activeSavedSeat.ownerName})
+                    </p>
+                    <p className="text-[10px] text-emerald-300/80">
+                      Rejoin your live purse, squad &amp; wishlist instantly
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onJoinRoom(
+                      activeSavedSeat.roomCode,
+                      activeSavedSeat.ownerName,
+                      activeSavedSeat.iplTeamId,
+                    )
+                  }
+                  className="rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-3 py-1.5 text-xs font-extrabold transition cursor-pointer touch-manipulation shrink-0"
+                >
+                  Rejoin Now
+                </button>
+              </div>
+            )}
 
             <form onSubmit={handleSubmit} className="space-y-3.5">
               <div className={`grid gap-2.5 ${mode === 'join' ? 'sm:grid-cols-2' : 'grid-cols-1'}`}>
@@ -256,6 +320,7 @@ export function Lobby({
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
                   {IPL_TEAMS.map((team) => {
                     const isTaken = activeTakenSet.has(team.id)
+                    const isOwnSeat = activeSavedSeat?.iplTeamId === team.id
                     const isSelected = selectedTeamId === team.id
                     return (
                       <button
@@ -275,7 +340,9 @@ export function Lobby({
                             ? 'border-slate-800 bg-slate-950/40 opacity-40 grayscale cursor-not-allowed'
                             : isSelected
                               ? 'bg-slate-800 cursor-pointer'
-                              : 'border-slate-800 bg-slate-950 hover:border-slate-700 cursor-pointer'
+                              : isOwnSeat
+                                ? 'border-emerald-500/60 bg-emerald-500/10 cursor-pointer'
+                                : 'border-slate-800 bg-slate-950 hover:border-slate-700 cursor-pointer'
                         }`}
                       >
                         <TeamLogo team={team} size="sm" className="w-6 h-6" />
@@ -283,8 +350,12 @@ export function Lobby({
                           <span className="block text-[11px] font-extrabold text-white leading-tight">
                             {team.shortName}
                           </span>
-                          <span className="block text-[9px] text-slate-400 leading-tight truncate">
-                            {isTaken ? 'TAKEN' : team.name}
+                          <span
+                            className={`block text-[9px] leading-tight truncate ${
+                              isOwnSeat ? 'font-bold text-emerald-300' : 'text-slate-400'
+                            }`}
+                          >
+                            {isTaken ? 'TAKEN' : isOwnSeat ? 'YOUR SEAT' : team.name}
                           </span>
                         </div>
                       </button>

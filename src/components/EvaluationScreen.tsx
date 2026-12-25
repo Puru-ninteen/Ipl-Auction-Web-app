@@ -29,6 +29,7 @@ import {
   buildGeminiEvaluationPrompt,
   hasGeminiApiKey,
 } from '../utils/geminiEvaluator'
+import { playChampionFanfare } from '../utils/soundEffects'
 import { TeamLogo } from './TeamLogo'
 
 interface EvaluationScreenProps {
@@ -395,6 +396,18 @@ export function EvaluationScreen({
   const [copiedPrompt, setCopiedPrompt] = useState(false)
   const [manualJson, setManualJson] = useState('')
   const [showManualInput, setShowManualInput] = useState(false)
+  const fanfarePlayedRef = useRef<boolean>(false)
+
+  useEffect(() => {
+    if (
+      evaluationResult.status === 'ready' &&
+      results.length > 0 &&
+      !fanfarePlayedRef.current
+    ) {
+      fanfarePlayedRef.current = true
+      playChampionFanfare()
+    }
+  }, [evaluationResult.status, results.length])
 
   const champion = results.find((r) => !r.eliminated)
   const teamsById = useMemo(
@@ -704,24 +717,46 @@ export function EvaluationScreen({
                             )}
                           </div>
                         </td>
-                        {SCENARIO_DEFINITIONS.map((s) => (
-                          <td
-                            key={s.key}
-                            className="py-2.5 px-2 text-center font-mono font-semibold text-slate-200"
-                          >
-                            {res.eliminated ? '—' : res.scenarioPoints?.[s.key] ?? 0}
-                          </td>
-                        ))}
+                        {SCENARIO_DEFINITIONS.map((s) => {
+                          const pts = res.scenarioPoints?.[s.key] ?? 0
+                          const maxScenarioPts = Math.max(
+                            1,
+                            Math.round(res.maxPoints / 7),
+                          )
+                          const scenarioRank =
+                            res.categoryRatings?.find((c) => c.scenarioKey === s.key)
+                              ?.rank ?? Math.max(1, maxScenarioPts - pts + 1)
+                          return (
+                            <td
+                              key={s.key}
+                              className="py-2.5 px-2 text-center font-mono whitespace-nowrap"
+                            >
+                              {res.eliminated ? (
+                                <span className="text-slate-500">—</span>
+                              ) : (
+                                <div className="inline-flex flex-col items-center leading-tight">
+                                  <span
+                                    className={`font-extrabold ${
+                                      scenarioRank === 1
+                                        ? 'text-amber-300'
+                                        : 'text-slate-100'
+                                    }`}
+                                  >
+                                    {pts}
+                                  </span>
+                                  <span className="text-[9px] text-slate-400">
+                                    #{scenarioRank}
+                                  </span>
+                                </div>
+                              )}
+                            </td>
+                          )
+                        })}
                         <td className="py-2.5 px-3 text-right font-extrabold whitespace-nowrap">
                           {res.eliminated ? (
                             <span className="text-rose-400">0</span>
                           ) : (
-                            <span className="text-emerald-400">
-                              {res.totalPoints}
-                              <span className="text-[10px] font-normal text-slate-400">
-                                /{res.maxPoints}
-                              </span>
-                            </span>
+                            <span className="text-emerald-400">{res.totalPoints}</span>
                           )}
                         </td>
                       </tr>

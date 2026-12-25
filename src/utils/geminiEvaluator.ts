@@ -200,25 +200,28 @@ export function buildGeminiEvaluationPrompt(
   })
 
   return [
-    'You are an expert IPL T20 cricket analyst evaluating mock auction Playing XIs using current 2026 player form, tactical matchups, and specific player roles.',
+    'You are an expert IPL T20 cricket analyst evaluating mock auction Playing XIs using current 2026 T20 form, playstyle, and role execution.',
     `There are N = ${n} active franchises to evaluate.`,
+    '',
+    '0. FAIR PLAYER EVALUATION (NO EXPERIENCE BIAS):',
+    '- Do NOT downgrade or overlook young, emerging, or uncapped players just because they lack veteran caps or legacy reputation.',
+    '- Evaluate EVERY player strictly on their actual playstyle, role execution, and current 2026 T20 form (strike rate, boundary-hitting intent, death-overs skill, powerplay aggression, spin control, and fielding/versatility).',
     '',
     '1. LEGALITY & OVERSEAS CHECK:',
     '- List each team\'s overseas players in their Playing 11 and confirm whether they stay within the maximum of 4 overseas players.',
     '- Flag any team exceeding 4 overseas players in their Playing 11.',
     '',
-    '2. POINT SYSTEM:',
-    `- For N = ${n} teams, rank 1st to ${n}th with NO ties in any single scenario.`,
-    `- 1st = ${n} pts, 2nd = ${Math.max(1, n - 1)} pts, ..., Last = 1 pt.`,
-    '',
-    '3. 7 SCENARIO CRITERIA (Evaluate current 2026 form, tactical matchups, and specific player roles):',
-    '- S1 (Flat Batting Paradise — 220+ Par Score e.g. Bengaluru / Hyderabad): boundary-hitting volume, strike rates, power-hitting depth No. 1 to No. 8.',
-    '- S2 (Slow, Grippy & Turning Track — 155 Par Score e.g. Chennai / Lucknow): frontline spin quality (wrist-spin, mystery spin, finger-spin variety), economy rates, middle-overs batters vs spin.',
-    '- S3 (Death-Overs Bowling & Defending Low Totals — Overs 16-20): yorker accuracy, slower-ball variations, left-arm angles, composure in final four overs.',
-    '- S4 (Powerplay Dominance — First 6 Overs Bat & Ball): explosive opening partnerships alongside new-ball swing, seam, bounce, early wickets.',
-    '- S5 (High-Pressure Run Chases — 200+ Targets): chase anchors, middle-order temperament, batting order entry points, finishing power No. 7-8.',
-    '- S6 (Squad Balance, Bowling Options & Batting Depth): reward at least 6 genuine bowling options, batting depth to No. 8, zero structural weak links. Penalize 5-bowler or short-batting lineups.',
-    '- S7 (Player Placement & Positional Relevancy — Batting Order & Bowling Phases): verify every player is in their natural position (openers open, No. 3-4 middle overs, No. 5-7 finishers, bowlers match natural phases). Penalize out-of-position picks and suggest simple order swaps.',
+    '2. STRICT COMPARATIVE POINT SYSTEM (NO TIES ALLOWED):',
+    `- For N = ${n} teams, you MUST rank all ${n} teams strictly relative to EACH OTHER from 1st to ${n}th inside EVERY single scenario S1 through S7.`,
+    `- Never give absolute ratings or repeat the same score inside any scenario. Each scenario S1..S7 MUST assign every integer from ${n} down to 1 exactly once (1st = ${n}, 2nd = ${Math.max(1, n - 1)}, ..., ${n}th = 1).`,
+    '- Do NOT assign similar/flat scores across scenarios. Judge each scenario strictly by its own condition below:',
+    '- S1 (Flat Batting Paradise — 220+ Par Score): rank strictly on boundary-hitting firepower, strike rates, and batting depth No. 1 to No. 8.',
+    '- S2 (Slow, Grippy & Turning Track — 155 Par Score): rank strictly on frontline spin quality (wrist/mystery/finger spin), economy rates, and middle-overs spin batting.',
+    '- S3 (Death-Overs Bowling & Defending Low Totals — Overs 16-20): rank strictly on yorker accuracy, slower-ball variations, economy, and death-over composure.',
+    '- S4 (Powerplay Dominance — First 6 Overs Bat & Ball): rank strictly on explosive opening pairs alongside new-ball swing, seam, bounce, and early wicket threat.',
+    '- S5 (High-Pressure Run Chases — 200+ Targets): rank strictly on chase anchors, middle-order temperament, and finishing power No. 5 to No. 8.',
+    '- S6 (Squad Balance, Bowling Options & Batting Depth): rank strictly on having 6+ genuine bowling options, batting depth to No. 8, and zero structural weak links.',
+    '- S7 (Player Placement & Positional Relevancy): rank strictly on natural batting order (openers open, No. 3-4 middle overs, No. 5-7 finishers) and phase-matched bowlers.',
     '',
     '4. TIE-BREAKER RULE:',
     '(1) most 1st-place scenario finishes, (2) most 2nd-place finishes, (3) fewer last-place finishes.',
@@ -454,6 +457,46 @@ export function parseGeminiEvaluationJson(
       overseasInXI,
       purseRemaining: team.purseRemaining,
     })
+  }
+
+  for (const def of SCENARIO_DEFINITIONS) {
+    const orderedForScenario = [...activeResults].sort((a, b) => {
+      const aPts = a.scenarioPoints[def.key]
+      const bPts = b.scenarioPoints[def.key]
+      if (bPts !== aPts) {
+        return bPts - aPts
+      }
+      const aRank =
+        a.categoryRatings.find((c) => c.scenarioKey === def.key)?.rank ?? n
+      const bRank =
+        b.categoryRatings.find((c) => c.scenarioKey === def.key)?.rank ?? n
+      if (aRank !== bRank) {
+        return aRank - bRank
+      }
+      return b.purseRemaining - a.purseRemaining
+    })
+
+    orderedForScenario.forEach((teamResult, idx) => {
+      const uniquePoints = n - idx
+      const uniqueRank = idx + 1
+      teamResult.scenarioPoints[def.key] = uniquePoints
+      const cat = teamResult.categoryRatings.find((c) => c.scenarioKey === def.key)
+      if (cat) {
+        cat.points = uniquePoints
+        cat.rank = uniqueRank
+      }
+    })
+  }
+
+  for (const teamResult of activeResults) {
+    teamResult.totalPoints =
+      teamResult.scenarioPoints.S1 +
+      teamResult.scenarioPoints.S2 +
+      teamResult.scenarioPoints.S3 +
+      teamResult.scenarioPoints.S4 +
+      teamResult.scenarioPoints.S5 +
+      teamResult.scenarioPoints.S6 +
+      teamResult.scenarioPoints.S7
   }
 
   activeResults.sort((a, b) => {
