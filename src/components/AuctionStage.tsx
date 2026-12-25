@@ -98,6 +98,7 @@ const ROLE_LABELS: Record<PlayerRole, string> = {
 }
 
 interface AuctionTimerProps {
+  currentPlayerId: string | null
   status: RoomState['status']
   isAccelerated: boolean
   playerRevealAt: number | null
@@ -105,77 +106,68 @@ interface AuctionTimerProps {
   getServerNow: () => number
 }
 
+function computeRemainingMs(
+  status: RoomState['status'],
+  isAccelerated: boolean,
+  playerRevealAt: number | null,
+  timerEndsAt: number | null,
+  now: number,
+): number {
+  const activeDuration = isAccelerated
+    ? ACCELERATED_TIMER_DURATION_MS
+    : TIMER_DURATION_MS
+  if (status === 'paused') {
+    return activeDuration
+  }
+  if (status !== 'live' || !timerEndsAt) {
+    return 0
+  }
+  if (playerRevealAt !== null && now < playerRevealAt) {
+    return Math.max(0, playerRevealAt - now)
+  }
+  return Math.max(0, timerEndsAt - now)
+}
+
 const AuctionTimer = memo(function AuctionTimer({
+  currentPlayerId,
   status,
   isAccelerated,
   playerRevealAt,
   timerEndsAt,
   getServerNow,
 }: AuctionTimerProps) {
-  const barRef = useRef<HTMLDivElement | null>(null)
-  const labelRef = useRef<HTMLSpanElement | null>(null)
-  const iconWrapRef = useRef<HTMLSpanElement | null>(null)
-  const lastLabelRef = useRef<string>('')
-  const lastToneRef = useRef<'reveal' | 'urgent' | 'normal' | null>(null)
+  const [remainingMs, setRemainingMs] = useState<number>(() =>
+    computeRemainingMs(
+      status,
+      isAccelerated,
+      playerRevealAt,
+      timerEndsAt,
+      getServerNow(),
+    ),
+  )
   const lastTickSecRef = useRef<number | null>(null)
 
   useEffect(() => {
-    const activeDuration = isAccelerated
-      ? ACCELERATED_TIMER_DURATION_MS
-      : TIMER_DURATION_MS
-
+    let cancelled = false
     let rafId = 0
 
-    const applyToneClasses = (tone: 'reveal' | 'urgent' | 'normal') => {
-      if (lastToneRef.current === tone) {
+    const tick = () => {
+      if (cancelled) {
         return
       }
-      lastToneRef.current = tone
-      if (barRef.current) {
-        barRef.current.className = `h-full transition-colors duration-300 ${
-          tone === 'reveal'
-            ? 'bg-violet-400'
-            : tone === 'urgent'
-              ? 'bg-rose-500'
-              : 'bg-amber-400'
-        }`
-      }
-      if (iconWrapRef.current) {
-        iconWrapRef.current.className = `inline-flex items-center ${
-          tone === 'reveal'
-            ? 'text-violet-400'
-            : tone === 'urgent'
-              ? 'text-rose-400'
-              : 'text-amber-400'
-        }`
-      }
-      if (labelRef.current) {
-        labelRef.current.className = `font-mono text-xs sm:text-sm font-bold transition-colors duration-300 ${
-          tone === 'reveal'
-            ? 'text-violet-300'
-            : tone === 'urgent'
-              ? 'text-rose-400'
-              : 'text-white'
-        }`
-      }
-    }
-
-    const updateFrame = () => {
       const now = getServerNow()
+      const next = computeRemainingMs(
+        status,
+        isAccelerated,
+        playerRevealAt,
+        timerEndsAt,
+        now,
+      )
       const revealing =
         status === 'live' && playerRevealAt !== null && now < playerRevealAt
 
-      const remaining =
-        status === 'live' && timerEndsAt
-          ? revealing
-            ? Math.max(0, playerRevealAt - now)
-            : Math.max(0, timerEndsAt - now)
-          : status === 'paused'
-            ? activeDuration
-            : 0
-
-      if (status === 'live' && !revealing && remaining > 0 && remaining <= 3000) {
-        const secs = Math.ceil(remaining / 1000)
+      if (status === 'live' && !revealing && next > 0 && next <= 3000) {
+        const secs = Math.ceil(next / 1000)
         if (secs >= 1 && secs <= 3 && secs !== lastTickSecRef.current) {
           lastTickSecRef.current = secs
           playCountdownTick(secs)
@@ -184,61 +176,91 @@ const AuctionTimer = memo(function AuctionTimer({
         lastTickSecRef.current = null
       }
 
-      const pct = revealing
-        ? Math.min(100, Math.max(0, (remaining / REVEAL_GATE_MS) * 100))
-        : Math.min(100, Math.max(0, (remaining / activeDuration) * 100))
+      setRemainingMs((prev) => (prev === next ? prev : next))
 
-      if (barRef.current) {
-        barRef.current.style.width = `${pct.toFixed(2)}%`
-      }
-
-      const nextLabel =
-        status === 'paused'
-          ? 'PAUSED'
-          : revealing
-            ? `REVEAL ${formatCountdown(remaining)}`
-            : formatCountdown(remaining)
-
-      if (labelRef.current && nextLabel !== lastLabelRef.current) {
-        lastLabelRef.current = nextLabel
-        labelRef.current.textContent = nextLabel
-      }
-
-      const nextTone: 'reveal' | 'urgent' | 'normal' = revealing
-        ? 'reveal'
-        : isAccelerated || (status === 'live' && remaining <= 3000)
-          ? 'urgent'
-          : 'normal'
-
-      applyToneClasses(nextTone)
-
-      if (status === 'live') {
-        rafId = window.requestAnimationFrame(updateFrame)
+      if (status === 'live' && !cancelled) {
+        rafId = window.requestAnimationFrame(tick)
       }
     }
 
-    lastLabelRef.current = ''
-    lastToneRef.current = null
-    updateFrame()
+    rafId = window.requestAnimationFrame(tick)
 
     return () => {
+      cancelled = true
       if (rafId) {
         window.cancelAnimationFrame(rafId)
       }
     }
-  }, [status, isAccelerated, playerRevealAt, timerEndsAt, getServerNow])
+  }, [
+    currentPlayerId,
+    status,
+    isAccelerated,
+    playerRevealAt,
+    timerEndsAt,
+    getServerNow,
+  ])
+
+  const activeDuration = isAccelerated
+    ? ACCELERATED_TIMER_DURATION_MS
+    : TIMER_DURATION_MS
+  const now = getServerNow()
+  const revealing =
+    status === 'live' && playerRevealAt !== null && now < playerRevealAt
+  const pct = revealing
+    ? Math.min(100, Math.max(0, (remainingMs / REVEAL_GATE_MS) * 100))
+    : Math.min(100, Math.max(0, (remainingMs / activeDuration) * 100))
+
+  const label =
+    status === 'paused'
+      ? 'PAUSED'
+      : revealing
+        ? `REVEAL ${formatCountdown(remainingMs)}`
+        : formatCountdown(remainingMs)
+
+  const tone: 'reveal' | 'urgent' | 'normal' = revealing
+    ? 'reveal'
+    : isAccelerated || (status === 'live' && remainingMs <= 3000)
+      ? 'urgent'
+      : 'normal'
 
   return (
     <div className="space-y-1.5 mb-4">
       <div className="flex items-center justify-end gap-1.5">
-        <span ref={iconWrapRef} className="inline-flex items-center text-amber-400">
+        <span
+          className={`inline-flex items-center ${
+            tone === 'reveal'
+              ? 'text-violet-400'
+              : tone === 'urgent'
+                ? 'text-rose-400'
+                : 'text-amber-400'
+          }`}
+        >
           <Timer className="w-3.5 h-3.5" />
         </span>
-        <span ref={labelRef} className="font-mono text-xs sm:text-sm font-bold text-white" />
+        <span
+          className={`font-mono text-xs sm:text-sm font-bold transition-colors duration-300 ${
+            tone === 'reveal'
+              ? 'text-violet-300'
+              : tone === 'urgent'
+                ? 'text-rose-400'
+                : 'text-white'
+          }`}
+        >
+          {label}
+        </span>
       </div>
 
       <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
-        <div ref={barRef} className="h-full bg-amber-400 transition-colors duration-300" />
+        <div
+          style={{ width: `${pct.toFixed(2)}%` }}
+          className={`h-full transition-colors duration-300 ${
+            tone === 'reveal'
+              ? 'bg-violet-400'
+              : tone === 'urgent'
+                ? 'bg-rose-500'
+                : 'bg-amber-400'
+          }`}
+        />
       </div>
     </div>
   )
@@ -637,7 +659,8 @@ export function AuctionStage({
             </div>
 
             <AuctionTimer
-              key={room.currentPlayerId ?? 'none'}
+              key="single-bid-timer"
+              currentPlayerId={room.currentPlayerId}
               status={room.status}
               isAccelerated={room.isAccelerated}
               playerRevealAt={room.playerRevealAt}
